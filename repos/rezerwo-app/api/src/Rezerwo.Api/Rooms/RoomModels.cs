@@ -7,7 +7,8 @@ public sealed record Room(
     int capacity,
     int hourly_rate_minor,
     string[]? equipment,
-    bool is_active
+    bool is_active,
+    int weekly_booking_count
 );
 
 public sealed record Office(
