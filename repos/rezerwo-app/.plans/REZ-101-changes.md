@@ -1,15 +1,19 @@
 # REZ-101: Lista zmian w plikach
 
-Ścieżki są podane względem katalogu głównego klonu warsztatowego.
+Ścieżki są podane względem katalogu głównego klonu warsztatowego. Wersja po review PR (2026-12-15); reguły w `.plans/REZ-101.md`.
 
 ## Zmień `repos/rezerwo-app/api/src/Rezerwo.Api/Rooms/RoomsController.cs`
 
-Wstrzyknij `TimeProvider` do `RoomsController`. Pobierz strefę czasową biura przez projekcję `RoomRow`. Wyznacz lokalną datę biura przez `FinanceWeek.LocalDay(now, zone)` (zwraca `DateOnly`), a granice tygodnia przez `FinanceWeek.Bounds(day, zone)` (zwraca lokalne `DateTime` z `Kind = Unspecified`). Jeśli `now` jest przed poniedziałkiem 06:00 czasu lokalnego, weź `Bounds(day.AddDays(-7), zone)`. Przelicz granice na UTC przez `TimeZoneInfo.ConvertTimeToUtc` i dopiero wtedy porównaj je z `starts_at_utc`. Reguła tygodnia: OpenWiki, `openwiki/week-policy.md`, sekcja `finance-week`. Zaktualizuj istniejący typ odpowiedzi `Room` zwracany przez `List`.
+`TimeProvider` w konstruktorze, strefa biura przez `RoomRow` (join z `offices`). Granice tygodnia: poniedziałek 00:00 czasu lokalnego biura do następnego poniedziałku 00:00, przeliczone na UTC (zgodnie z `repos/rezerwo-reports/definicje.md`). Bez `FinanceWeek`. Licznik `bookings_in_week` tylko dla administratora i dla office managera przy salach jego biura (`users.office_id`); pozostałym pole pominięte w JSON.
 
 ## Zmień `repos/rezerwo-app/api/src/Rezerwo.Api/Rooms/RoomModels.cs`
 
-Dodaj `weekly_booking_count` do `Room`. Nie zmieniaj typów używanych przez pozostałe trasy.
+Pole `bookings_in_week` w `Room`, pomijane w JSON, gdy wywołujący nie ma uprawnień. Nie zmieniaj typów używanych przez pozostałe trasy.
 
-## Dodaj `repos/rezerwo-app/api/tests/Rezerwo.Api.Tests/WeeklyRoomCountTests.cs`
+## Zmień `repos/rezerwo-app/api/tests/Rezerwo.Api.Tests/WeeklyRoomCountTests.cs`
 
-Użyj stałego zegara dla Warszawy i Lizbony. Sprawdź obie granice tygodnia (poniedziałek 06:00 czasu lokalnego), poniedziałek przed 06:00, anulowane rezerwacje, liczniki zerowe i oba filtry sal. Rezerwacje na granicach wstaw bezpośrednio do SQLite, bo wypadają poza godzinami pracy biura.
+Testy HTTP dla wszystkich kryteriów akceptacji z planu: granice poniedziałku 00:00 w Warszawie i Lizbonie, niedziela 23:30, zegar między północami obu biur, tydzień ze zmianą czasu, anulowane, zera, nieaktywna sala, filtry, dostęp według ról i biur, tylko `GET /rooms`.
+
+## Przywróć `repos/rezerwo-e2e/tests/api-rooms.spec.ts`
+
+Test wywołuje `/rooms` jako pracownik, który nie widzi licznika, więc lista kluczy wraca do stanu sprzed REZ-101.
