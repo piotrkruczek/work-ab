@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Rezerwo.Api.Rooms;
 
 public sealed record Room(
@@ -8,7 +10,8 @@ public sealed record Room(
     int hourly_rate_minor,
     string[]? equipment,
     bool is_active,
-    int weekly_booking_count
+    // Omitted from JSON when the caller may not see weekly counts (REZ-100 rule 9).
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? bookings_in_week
 );
 
 public sealed record Office(

@@ -19,7 +19,6 @@ test("GET /rooms zwraca uzgodniony zestaw pól sali", async ({ request }) => {
       "is_active",
       "name",
       "office_id",
-      "weekly_booking_count",
     ]);
   }
 });

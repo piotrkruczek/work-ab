@@ -27,9 +27,17 @@ public class RoomsController(Db db, TimeProvider time) : ControllerBase
         ).ToList();
         var now = time.GetUtcNow();
         var weeklyCounts = new Dictionary<int, int>();
-        foreach (var office in rows.GroupBy(r => (r.office_id, r.time_zone)))
+        foreach (
+            var office in rows.GroupBy(r => (r.office_id, r.time_zone))
+                .Where(o => CanSeeWeeklyCount(o.Key.office_id))
+        )
         {
-            var (start, end) = CurrentFinanceWeekUtc(now, office.Key.time_zone);
+            // Week per rezerwo-reports/definicje.md: Monday 00:00 office-local time (inclusive)
+            // to the next Monday 00:00 (exclusive), converted to UTC in the office's zone.
+            var (start, end) = OccupancyWindow.ForOffice(
+                now,
+                TimeZoneInfo.FindSystemTimeZoneById(office.Key.time_zone)
+            );
             var counts = await c.QueryAsync<(int roomId, int count)>(
                 "SELECT b.room_id, COUNT(*) FROM bookings b JOIN rooms r ON r.id=b.room_id "
                     + "WHERE r.office_id=@officeId AND b.status='confirmed' "
@@ -38,8 +46,8 @@ public class RoomsController(Db db, TimeProvider time) : ControllerBase
                 new
                 {
                     officeId = office.Key.office_id,
-                    start,
-                    end,
+                    start = start.UtcDateTime,
+                    end = end.UtcDateTime,
                 }
             );
             foreach (var (roomId, count) in counts)
@@ -63,28 +71,16 @@ public class RoomsController(Db db, TimeProvider time) : ControllerBase
                 r.r.hourly_rate_minor,
                 r.Equipment.Length > 0 ? r.Equipment : null,
                 r.r.is_active != 0,
-                weeklyCounts.GetValueOrDefault(r.r.id)
+                CanSeeWeeklyCount(r.r.office_id) ? weeklyCounts.GetValueOrDefault(r.r.id) : null
             ));
     }
 
-    // Finance week: Monday 06:00 office-local time (inclusive) to the next Monday 06:00
-    // (exclusive). Monday 00:00-06:00 local time still belongs to the previous week.
-    private static (DateTime Start, DateTime End) CurrentFinanceWeekUtc(
-        DateTimeOffset now,
-        string timeZoneId
-    )
-    {
-        var zone = TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
-        var day = FinanceWeek.LocalDay(now, zone);
-        var (start, end) = FinanceWeek.Bounds(day, zone);
-        var startUtc = TimeZoneInfo.ConvertTimeToUtc(start, zone);
-        if (now.UtcDateTime < startUtc)
-        {
-            (start, end) = FinanceWeek.Bounds(day.AddDays(-7), zone);
-            startUtc = TimeZoneInfo.ConvertTimeToUtc(start, zone);
-        }
-        return (startUtc, TimeZoneInfo.ConvertTimeToUtc(end, zone));
-    }
+    // REZ-100 rule 9: only admins and the manager of the room's office see weekly counts.
+    private bool CanSeeWeeklyCount(int roomOfficeId) =>
+        User.IsInRole("admin")
+        || User.IsInRole("office_manager")
+            && int.TryParse(User.FindFirst("office_id")?.Value, out var ownOffice)
+            && ownOffice == roomOfficeId;
 
     [HttpGet("{id:int}/availability")]
     public async Task<IActionResult> Availability(int id, [FromQuery] DateOnly date)
