@@ -349,6 +349,135 @@ public sealed class WeeklyRoomCountTests
         });
     }
 
+    // Regression tests for the PR review of f52a186: starts_at_utc may be stored as ISO text
+    // ("yyyy-MM-ddTHH:mm:ss[.fff]Z") or as Microsoft.Data.Sqlite text ("yyyy-MM-dd HH:mm:ss[.fffffff]").
+    // Clock 2026-11-30T12:00Z: Warsaw [2026-11-29T23:00Z, 2026-12-06T23:00Z),
+    // Lisbon [2026-11-30T00:00Z, 2026-12-07T00:00Z).
+
+    [TestCase("2026-12-06T22:30:00Z", 1)] // Sunday 23:30 Warsaw, current week, ISO
+    [TestCase("2026-11-29T22:30:00Z", 0)] // Sunday 23:30 Warsaw, previous week, ISO
+    [TestCase("2026-11-29T23:00:00Z", 1)] // week start, ISO
+    [TestCase("2026-12-06 22:30:00", 1)] // control, space format
+    [TestCase("2026-11-29 22:30:00", 0)] // control, space format
+    public async Task Regression_iso_text_rows_count_like_weekly_report(string startsAtUtc, int expected)
+    {
+        using var app = StartApp("2026-11-30T12:00:00Z");
+        await ReplaceRawBookings(app, (1, startsAtUtc));
+
+        var counts = Counts(await GetRooms(app, Admin, "/rooms"));
+
+        Assert.That(counts[1], Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task Iso_text_rows_exactly_at_week_start_and_end_in_both_offices()
+    {
+        using var app = StartApp("2026-11-30T12:00:00Z");
+        await ReplaceRawBookings(
+            app,
+            (1, "2026-11-29T23:00:00Z"), // Warsaw start: counted
+            (2, "2026-12-06T23:00:00Z"), // Warsaw end: excluded
+            (3, "2026-11-29T23:00:00.000Z"), // Warsaw start with zero fraction: counted
+            (4, "2026-12-06T23:00:00.000Z"), // Warsaw end with zero fraction: excluded
+            (7, "2026-11-30T00:00:00Z"), // Lisbon start: counted
+            (8, "2026-12-07T00:00:00Z"), // Lisbon end: excluded
+            (9, "2026-12-07T00:00:00.000Z") // Lisbon end with zero fraction: excluded
+        );
+
+        var counts = Counts(await GetRooms(app, Admin, "/rooms"));
+
+        Assert.That(
+            counts,
+            Is.EqualTo(Expected((1, 1), (2, 0), (3, 1), (4, 0), (5, 0), (7, 1), (8, 0), (9, 0)))
+        );
+    }
+
+    [Test]
+    public async Task Fractional_seconds_just_before_week_bounds_compare_exactly()
+    {
+        using var app = StartApp("2026-11-30T12:00:00Z");
+        await ReplaceRawBookings(
+            app,
+            (1, "2026-12-06 22:59:59.9999999"), // 100 ns before Warsaw end: counted
+            (2, "2026-12-06T22:59:59.999Z"), // 1 ms before Warsaw end, ISO: counted
+            (3, "2026-11-29 22:59:59.9999999"), // 100 ns before Warsaw start: excluded
+            (4, "2026-11-29T22:59:59.999Z"), // 1 ms before Warsaw start, ISO: excluded
+            (7, "2026-12-06T23:59:59.999Z"), // 1 ms before Lisbon end, ISO: counted
+            (8, "2026-12-06 23:59:59.9999999") // 100 ns before Lisbon end: counted
+        );
+        // Written by Microsoft.Data.Sqlite from a DateTime one tick before the Lisbon end.
+        await using (var c = app.Services.GetRequiredService<Db>().Open())
+        {
+            var start = new DateTime(2026, 12, 7, 0, 0, 0, DateTimeKind.Utc).AddTicks(-1);
+            await c.ExecuteAsync(
+                "INSERT INTO bookings(room_id,organizer_id,cost_center_id,title,attendees_count,"
+                    + "starts_at_utc,ends_at_utc,status,cost_minor,created_at_utc) "
+                    + "VALUES(9,1,1,'Test',1,@start,@start,'confirmed',0,@start)",
+                new { start }
+            );
+        }
+
+        var counts = Counts(await GetRooms(app, Admin, "/rooms"));
+
+        Assert.That(
+            counts,
+            Is.EqualTo(Expected((1, 1), (2, 1), (3, 0), (4, 0), (5, 0), (7, 1), (8, 1), (9, 1)))
+        );
+    }
+
+    [TestCase("2026-11-30T12:00:00Z")]
+    [TestCase("2027-03-24T12:00:00Z")]
+    public async Task Counts_match_weekly_report_definition_for_mixed_text_formats(string clock)
+    {
+        using var app = StartApp(clock);
+        var now = DateTimeOffset.Parse(clock);
+        var raw = new List<(int room, string startsAtUtc, DateTime instant)>();
+        var start = now.UtcDateTime.Date.AddDays(-9);
+        for (var i = 0; start.AddMinutes(i * 30) < now.UtcDateTime.AddDays(9); i++)
+        {
+            var instant = start.AddMinutes(i * 30);
+            raw.Add(
+                (
+                    i % 9 + 1,
+                    i % 2 == 0
+                        ? instant.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+                        : instant.ToString("yyyy-MM-dd HH:mm:ss"),
+                    instant
+                )
+            );
+        }
+        await ReplaceRawBookings(app, raw.Select(b => (b.room, b.startsAtUtc)).ToArray());
+
+        var counts = Counts(await GetRooms(app, Admin, "/rooms"));
+
+        Assert.That(
+            counts,
+            Is.EqualTo(
+                ReportRowsForReport(
+                    now,
+                    raw.Select(b => (b.room, b.instant.ToString("O"), "confirmed"))
+                )
+            )
+        );
+    }
+
+    private static async Task ReplaceRawBookings(
+        ApiFactory app,
+        params (int room, string startsAtUtc)[] bookings
+    )
+    {
+        await using var c = app.Services.GetRequiredService<Db>().Open();
+        await c.ExecuteAsync("DELETE FROM bookings");
+        foreach (var (room, startsAtUtc) in bookings)
+            await c.ExecuteAsync(
+                "INSERT INTO bookings(room_id,organizer_id,cost_center_id,title,attendees_count,"
+                    + "starts_at_utc,ends_at_utc,status,cost_minor,created_at_utc) "
+                    + "VALUES(@room,1,1,'Test',1,@startsAtUtc,@startsAtUtc,'confirmed',0,"
+                    + "'2026-11-01 00:00:00')",
+                new { room, startsAtUtc }
+            );
+    }
+
     private static readonly string[] BaseKeys =
     [
         "capacity",

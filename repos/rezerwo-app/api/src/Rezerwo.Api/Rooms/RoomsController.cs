@@ -38,16 +38,24 @@ public class RoomsController(Db db, TimeProvider time) : ControllerBase
                 now,
                 TimeZoneInfo.FindSystemTimeZoneById(office.Key.time_zone)
             );
+            // starts_at_utc is TEXT stored either as "yyyy-MM-dd HH:mm:ss[.fffffff]"
+            // (Microsoft.Data.Sqlite) or as ISO "yyyy-MM-ddTHH:mm:ss[.fff]Z". Normalise it to
+            // the space form (T -> space, trailing Z dropped) and compare with bounds formatted
+            // the same way. Fixed-width date/time prefixes make text order equal instant order;
+            // the bounds are whole seconds, so any fraction (even ".000") only sorts at or
+            // after its second, which keeps start inclusive and end exclusive. No floating
+            // point (julianday) is involved, so 7-digit fractions keep full precision.
             var counts = await c.QueryAsync<(int roomId, int count)>(
                 "SELECT b.room_id, COUNT(*) FROM bookings b JOIN rooms r ON r.id=b.room_id "
                     + "WHERE r.office_id=@officeId AND b.status='confirmed' "
-                    + "AND b.starts_at_utc >= @start AND b.starts_at_utc < @end "
+                    + "AND replace(rtrim(b.starts_at_utc,'Z'),'T',' ') >= @start "
+                    + "AND replace(rtrim(b.starts_at_utc,'Z'),'T',' ') < @end "
                     + "GROUP BY b.room_id",
                 new
                 {
                     officeId = office.Key.office_id,
-                    start = start.UtcDateTime,
-                    end = end.UtcDateTime,
+                    start = SqliteUtcText(start),
+                    end = SqliteUtcText(end),
                 }
             );
             foreach (var (roomId, count) in counts)
@@ -74,6 +82,12 @@ public class RoomsController(Db db, TimeProvider time) : ControllerBase
                 CanSeeWeeklyCount(r.r.office_id) ? weeklyCounts.GetValueOrDefault(r.r.id) : null
             ));
     }
+
+    private static string SqliteUtcText(DateTimeOffset instant) =>
+        instant.UtcDateTime.ToString(
+            "yyyy-MM-dd HH:mm:ss",
+            System.Globalization.CultureInfo.InvariantCulture
+        );
 
     // REZ-100 rule 9: only admins and the manager of the room's office see weekly counts.
     private bool CanSeeWeeklyCount(int roomOfficeId) =>
